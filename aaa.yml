@@ -1,0 +1,105 @@
+name: Build GudaoClock IPA for TrollStore (iOS 15+ arm64)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch: # 允许手动触发
+
+jobs:
+  build:
+    # 用 Intel 机器避开 arm64 队列拥堵；仍可交叉编译出 arm64 IPA
+    runs-on: macos-15-intel
+    timeout-minutes: 20 # 防止无限卡住
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Xcode
+      uses: maxim-lobanov/setup-xcode@v1
+      with:
+        xcode-version: 'latest'
+
+    # 优化：去掉耗时的 brew update，改用官方安装脚本
+    - name: Install Tuist
+      run: |
+        curl -Ls https://install.tuist.io | bash
+        echo "$HOME/.local/bin" >> $GITHUB_PATH
+        export PATH="$HOME/.local/bin:$PATH"
+        tuist version
+
+    - name: Generate Project with Tuist
+      run: |
+        tuist generate --no-open
+        echo "生成的项目文件："
+        ls -la *.xcodeproj || echo "未找到项目文件"
+
+    - name: Build Xcode Archive
+      run: |
+        PROJECT_FILE=$(find . -maxdepth 1 -name "*.xcodeproj" | head -1)
+        if [ -z "$PROJECT_FILE" ]; then
+          echo "错误：未找到 .xcodeproj 文件"
+          exit 1
+        fi
+        PROJECT_NAME=$(basename "$PROJECT_FILE" .xcodeproj)
+        BUILD_SCHEME="GudaoClock"
+        echo "使用项目: $PROJECT_NAME, Scheme: $BUILD_SCHEME"
+
+        xcodebuild clean archive \
+          -project "$PROJECT_NAME.xcodeproj" \
+          -scheme "$BUILD_SCHEME" \
+          -configuration Release \
+          -archivePath "$PWD/build/GudaoClock.xcarchive" \
+          CODE_SIGN_IDENTITY="" \
+          CODE_SIGNING_REQUIRED=NO \
+          -destination generic/platform=iOS \
+          ENABLE_BITCODE=NO \
+          ARCHS=arm64 \
+          ONLY_ACTIVE_ARCH=NO \
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+          VALID_ARCHS=arm64
+
+    - name: Verify Binary Architecture
+      run: |
+        ARCHIVE_PATH="$PWD/build/GudaoClock.xcarchive"
+        APP_BUNDLE=$(find "$ARCHIVE_PATH/Products/Applications" -name "*.app" -type d | head -1)
+        if [ -z "$APP_BUNDLE" ]; then
+          echo "错误：未找到 .app 包"
+          exit 1
+        fi
+        APP_NAME=$(basename "$APP_BUNDLE" .app)
+        APP_BINARY="$APP_BUNDLE/$APP_NAME"
+        lipo -info "$APP_BINARY"
+
+    - name: Package & Fix for TrollStore
+      run: |
+        ARCHIVE_PATH="$PWD/build/GudaoClock.xcarchive"
+        APP_BUNDLE=$(find "$ARCHIVE_PATH/Products/Applications" -name "*.app" -type d | head -1)
+        if [ -z "$APP_BUNDLE" ]; then
+          echo "错误：未找到 .app 包"
+          exit 1
+        fi
+        APP_NAME=$(basename "$APP_BUNDLE" .app)
+        APP_BINARY="$APP_BUNDLE/$APP_NAME"
+
+        INFO_PLIST="$APP_BUNDLE/Info.plist"
+        if [ -f "$INFO_PLIST" ]; then
+          /usr/libexec/PlistBuddy -c "Set :MinimumOSVersion 15.0" "$INFO_PLIST" 2>/dev/null || \
+          /usr/libexec/PlistBuddy -c "Add :MinimumOSVersion string 15.0" "$INFO_PLIST"
+        fi
+
+        chmod +x "$APP_BINARY"
+        brew install ldid
+        ldid -S "$APP_BINARY"
+
+        IPA_DIR="$PWD/build/ipa"
+        mkdir -p "$IPA_DIR/Payload"
+        cp -R "$APP_BUNDLE" "$IPA_DIR/Payload/"
+        cd "$IPA_DIR"
+        zip -qr "../GudaoClock_iOS15_TrollStore.ipa" Payload
+
+    - name: Upload GudaoClock IPA
+      uses: actions/upload-artifact@v4
+      with:
+        name: GudaoClock-iOS15-TrollStore
+        path: ${{ github.workspace }}/build/GudaoClock_iOS15_TrollStore.ipa
+        retention-days: 7
