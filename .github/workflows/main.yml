@@ -19,12 +19,10 @@ jobs:
       with:
         xcode-version: 'latest'
 
-    # 优化：去掉耗时的 brew update，改用官方安装脚本
+    # 用 Homebrew 安装 Tuist（原作者验证过的方式，与项目兼容）
     - name: Install Tuist
       run: |
-        curl -Ls https://install.tuist.io | bash
-        echo "$HOME/.local/bin" >> $GITHUB_PATH
-        export PATH="$HOME/.local/bin:$PATH"
+        brew install tuist
         tuist version
 
     - name: Generate Project with Tuist
